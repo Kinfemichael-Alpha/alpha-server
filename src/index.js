@@ -488,16 +488,14 @@ async function handleStatus(request, env) {
   if (user.expires_at && user.expires_at <= t1) {
     const pp = await env.DB.prepare("SELECT 1 AS x FROM payments WHERE phone = ? AND status = 'pending'").bind(phone).first();
     if (pp) return json({ state: "pending" });
-    return json({ state: "expired", tier: user.tier, expires: user.expires_at });
+    const ex = { state: "expired", tier: user.tier, expires: user.expires_at, now: t1 };
+    if (user.recovery_plain) ex.recovery_code = user.recovery_plain;
+    return json(ex);
   }
 
-  const out = { state: "active", tier: user.tier, expires: user.expires_at || 0 };
-  if (user.recovery_plain) {
-    out.recovery_code = user.recovery_plain;
-    await env.DB.prepare("UPDATE users SET recovery_plain = NULL WHERE phone = ?")
-      .bind(phone)
-      .run();
-  }
+  const out = { state: "active", tier: user.tier, expires: user.expires_at || 0, now: t1 };
+  // The code stays on the server until the app confirms (/ack-code) that the user saw it.
+  if (user.recovery_plain) out.recovery_code = user.recovery_plain;
   const defTtl = Number(env.TOKEN_DAYS || 7) * 86400;
   const tk = await makeToken(env, phone, b.device_id, user.tier, user.expires_at ? Math.min(defTtl, user.expires_at - t1) : defTtl);
   out.token = tk.token;
@@ -528,8 +526,8 @@ async function handleMove(request, env) {
   const stmts = [
     env.DB.prepare("DELETE FROM wipes WHERE device_id = ?").bind(b.device_id),
     env.DB.prepare(
-      "UPDATE users SET device_id = ?, recovery_hash = ?, recovery_plain = NULL, fails = 0 WHERE phone = ?"
-    ).bind(b.device_id, newHash, phone)
+      "UPDATE users SET device_id = ?, recovery_hash = ?, recovery_plain = ?, fails = 0 WHERE phone = ?"
+    ).bind(b.device_id, newHash, code, phone)
   ];
   if (user.device_id && user.device_id !== b.device_id) {
     stmts.push(
@@ -540,15 +538,27 @@ async function handleMove(request, env) {
   }
   await env.DB.batch(stmts);
   const defTtl = Number(env.TOKEN_DAYS || 7) * 86400;
-  if (user.expires_at && user.expires_at <= now()) return json({ state: "expired", tier: user.tier, expires: user.expires_at, recovery_code: code });
+  if (user.expires_at && user.expires_at <= now()) return json({ state: "expired", tier: user.tier, expires: user.expires_at, recovery_code: code, now: now() });
   const tk = await makeToken(env, phone, b.device_id, user.tier, user.expires_at ? Math.min(defTtl, user.expires_at - now()) : defTtl);
-  return json({ state: "active", tier: user.tier, expires: user.expires_at || 0, token: tk.token, exp: tk.exp, recovery_code: code });
+  return json({ state: "active", tier: user.tier, expires: user.expires_at || 0, token: tk.token, exp: tk.exp, recovery_code: code, now: now() });
 }
 
 async function handleAckWipe(request, env) {
   const b = await readBody(request);
   if (!validDevice(b.device_id)) return fail("bad_device");
   await env.DB.prepare("DELETE FROM wipes WHERE device_id = ?").bind(b.device_id).run();
+  return json({ ok: true });
+}
+
+async function handleAckCode(request, env) {
+  await ensureUserCols(env);
+  const b = await readBody(request);
+  const phone = normPhone(b.phone);
+  if (!phone) return fail("bad_phone");
+  if (!validDevice(b.device_id)) return fail("bad_device");
+  await env.DB.prepare("UPDATE users SET recovery_plain = NULL WHERE phone = ? AND device_id = ?")
+    .bind(phone, b.device_id)
+    .run();
   return json({ ok: true });
 }
 
@@ -961,6 +971,7 @@ export default {
         if (path === "/status") return await handleStatus(request, env);
         if (path === "/move") return await handleMove(request, env);
         if (path === "/ack-wipe") return await handleAckWipe(request, env);
+        if (path === "/ack-code") return await handleAckCode(request, env);
         if (path === "/redeem") return await handleRedeem(request, env, ctx);
         if (path === "/report") return await handleReport(request, env, ctx);
         if (path === "/trial") return await handleTrial(request, env);
