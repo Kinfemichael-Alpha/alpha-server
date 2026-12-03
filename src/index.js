@@ -736,6 +736,14 @@ async function handleAdmin(request, env, path) {
     return json({ user: { ...u, device_id: u.device_id ? "..." + u.device_id.slice(-6) : null }, payments: pays.results });
   }
 
+  if (path === "/admin/users") {
+    await ensureUserCols(env);
+    const rows = await env.DB.prepare(
+      "SELECT phone, tier, status, created_at, expires_at FROM users ORDER BY created_at DESC LIMIT 2000"
+    ).all();
+    return json({ items: rows.results, now: now() });
+  }
+
   if (path === "/admin/set_tier") {
     const phone = normPhone(b.phone);
     const tier = Number(b.tier);
@@ -859,6 +867,11 @@ button.no{background:#b71c1c}
 <div id="tgres"></div>
 <button onclick="testAi()">Check AI keys</button>
 <div id="aires"></div>
+<h4>All registered phones</h4>
+<button onclick="allUsers()">Show all phones</button>
+<input id="uf" placeholder="Filter by number or level" oninput="drawUsers()">
+<div id="usum"></div>
+<div id="ulist"></div>
 <h4>Find user</h4>
 <input id="fu" placeholder="Phone number">
 <button onclick="findUser()">Find</button>
@@ -912,6 +925,26 @@ async function load(){
 }
 async function testTg(){const r=await call('/admin/testnotify',{});document.getElementById('tgres').textContent=JSON.stringify(r)}
 async function testAi(){const r=await call('/admin/relaycheck',{});document.getElementById('aires').textContent=JSON.stringify(r)}
+let ALLU=[];
+async function allUsers(){
+  const d=await call('/admin/users',{});
+  if(d.error){document.getElementById('usum').textContent=d.error;return}
+  ALLU=d.items||[];window.NOW=d.now;drawUsers();
+}
+function drawUsers(){
+  const q=document.getElementById('uf').value.trim().toLowerCase();
+  const sum=document.getElementById('usum'),el=document.getElementById('ulist');
+  const by={};ALLU.forEach(u=>{const k=u.status==='active'?'L'+u.tier:u.status;by[k]=(by[k]||0)+1});
+  sum.textContent='Total '+ALLU.length+' | '+Object.keys(by).sort().map(k=>k+': '+by[k]).join(' | ');
+  el.textContent='';
+  ALLU.filter(u=>!q||('+'+u.phone+' l'+u.tier+' '+u.status).toLowerCase().includes(q)).slice(0,500).forEach(u=>{
+    const c=document.createElement('div');c.className='card';c.style.cursor='pointer';
+    const ex=u.expires_at?new Date(u.expires_at*1000).toISOString().slice(0,10)+(u.expires_at<window.NOW?' (expired)':''):'never';
+    c.textContent='+'+u.phone+' | Level '+u.tier+' | '+u.status+' | joined '+(u.created_at?new Date(u.created_at*1000).toISOString().slice(0,10):'-')+' | expires '+ex;
+    c.onclick=()=>{document.getElementById('fu').value=u.phone;findUser();document.getElementById('fu').scrollIntoView()};
+    el.appendChild(c);
+  });
+}
 async function findUser(){
   const el=document.getElementById('uinfo');el.textContent='';
   const d=await call('/admin/user',{phone:document.getElementById('fu').value});
